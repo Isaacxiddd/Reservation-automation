@@ -1,0 +1,447 @@
+{
+  "name": "Reservation Automation System — v2",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "const input = $input.item.json;\n\nconst subject = input.subject || input.Subject || \"\";\nconst rawBody = typeof input.textPlain === 'string'\n  ? input.textPlain\n  : typeof input.html === 'string'\n  ? input.html\n  : JSON.stringify(input);\n\nconst body = rawBody.replace(/\\\\n/g, '\\n');\n\n// ─────────────────────────────────────────\n// HELPER: Convertir fecha en español a YYYY-MM-DD\n// ─────────────────────────────────────────\nfunction parseSpanishDate(str) {\n  if (!str) return \"\";\n  const months = {\n    'ene': '01', 'feb': '02', 'mar': '03', 'abr': '04',\n    'may': '05', 'jun': '06', 'jul': '07', 'ago': '08',\n    'sep': '09', 'oct': '10', 'nov': '11', 'dic': '12'\n  };\n\n  const now = new Date();\n  const currentYear = now.getFullYear();\n  const currentMonth = now.getMonth() + 1;\n\n  // Format WITH year: \"18 abr 2026\" or \"18 de abril de 2026\"\n  const matchWithYear = str.match(/(\\d{1,2})\\s+(?:de\\s+)?([a-záéíóúñ\\.]+)(?:\\s+de)?\\s+(\\d{4})/i);\n  if (matchWithYear) {\n    const day = matchWithYear[1].padStart(2, '0');\n    const monthKey = matchWithYear[2].replace('.', '').toLowerCase().substring(0, 3);\n    const month = months[monthKey] || '01';\n    return `${matchWithYear[3]}-${month}-${day}`;\n  }\n\n  // Format WITHOUT year: \"mar, 17 mar\" or \"jue, 19 mar\" or \"17 mar\"\n  const matchNoYear = str.match(/(?:[a-záéíóúñ]+,\\s+)?(\\d{1,2})\\s+([a-záéíóúñ\\.]+)/i);\n  if (matchNoYear) {\n    const day = matchNoYear[1].padStart(2, '0');\n    const monthKey = matchNoYear[2].replace('.', '').toLowerCase().substring(0, 3);\n    const month = months[monthKey];\n    if (month) {\n      const monthNum = parseInt(month);\n      const year = monthNum >= currentMonth ? currentYear : currentYear + 1;\n      return `${year}-${month}-${day}`;\n    }\n  }\n\n  return \"\";\n}\n\n// ─────────────────────────────────────────\n// STEP 1: Classificar tipo de email\n// ─────────────────────────────────────────\nconst subjectLower = subject.toLowerCase();\nconst bodyLower = body.toLowerCase();\n\nlet emailType = \"DESCONOCIDO\";\nlet shouldProcess = false;\n\n// Detectar cancelación ANTES que reserva nueva\nif (bodyLower.includes(\"canceló\") || bodyLower.includes(\"cancelacion\") || bodyLower.includes(\"se canceló\") || subjectLower.includes(\"cancel\")) {\n  emailType = \"CANCELACION\";\n}\n// Detectar reseña\nelse if (bodyLower.includes(\"reseña\") || bodyLower.includes(\"opinión\") || subjectLower.includes(\"review\")) {\n  emailType = \"RESENA\";\n}\n// Detectar mensaje de huésped\nelse if (bodyLower.includes(\"te ha enviado un mensaje\") || bodyLower.includes(\"nuevo mensaje de\")) {\n  emailType = \"MENSAJE\";\n}\n// Detectar reserva nueva\nelse if (bodyLower.includes(\"nueva reservación\") || bodyLower.includes(\"nueva reserva\") || bodyLower.includes(\"reservación confirmada\") || subjectLower.includes(\"reservación confirmada\")) {\n  emailType = \"NUEVA_RESERVA\";\n  shouldProcess = true;\n}\n\n// ─────────────────────────────────────────\n// STEP 2: Extraer datos según tipo\n// ─────────────────────────────────────────\nlet result = {\n  email_type: emailType,\n  shouldProcess: shouldProcess,\n  subject: subject,\n  raw_body: body\n};\n\nif (emailType === \"NUEVA_RESERVA\") {\n  // Lines\n  const lines = body.split('\\n').map(l => l.trim()).filter(l => l);\n\n  // Guest name: usually first line after \"Nueva reservación\"\n  let guest_name = \"\";\n  for (let i = 0; i < lines.length; i++) {\n    const l = lines[i].toLowerCase();\n    if (l.includes('nueva reservación') || l.includes('nueva reserva') || l.includes('reservación confirmada')) {\n      if (i + 1 < lines.length) {\n        guest_name = lines[i + 1];\n      }\n      break;\n    }\n  }\n  // Fallback: subject\n  if (!guest_name) {\n    const match = subject.match(/llega el\\s+.+?\\.\\s*(.+)/i);\n    guest_name = match ? match[1].trim() : subject;\n  }\n\n  // Property name: after guest line\n  let property_listing_name = \"\";\n  let property_candidates = [];\n  for (let i = 0; i < lines.length; i++) {\n    const l = lines[i];\n    // After "Identidad verificada" or reviews\n    if (l.includes('Identidad verificada') || l.includes('reseñas')) {\n      if (i + 1 < lines.length) {\n        property_candidates.push(lines[i + 1]);\n      }\n    }\n  }\n  // Skip city/country lines\n  for (const candidate of property_candidates) {\n    if (candidate && !candidate.includes('Francia') && !candidate.includes('España') && !candidate.includes('Argentina')) {\n      property_listing_name = candidate;\n      break;\n    }\n  }\n\n  // Check-in: after \"Check-in\" label\n  let check_in_raw = \"\";\n  let check_out_raw = \"\";\n  for (let i = 0; i < lines.length; i++) {\n    if (lines[i].toLowerCase() === 'check-in' || lines[i].toLowerCase() === 'checkin') {\n      if (i + 1 < lines.length) check_in_raw = lines[i + 1];\n    }\n    if (lines[i].toLowerCase() === 'check-out' || lines[i].toLowerCase() === 'checkout') {\n      if (i + 1 < lines.length) check_out_raw = lines[i + 1];\n    }\n  }\n\n  // Confirmation code\n  let confirmation_code = \"\";\n  for (let i = 0; i < lines.length; i++) {\n    if (lines[i].toLowerCase().includes('código de confirmación') || lines[i].toLowerCase().includes('confirmación')) {\n      if (i + 1 < lines.length) {\n        confirmation_code = lines[i + 1].trim();\n      } else {\n        const match = lines[i].match(/[A-Z0-9]{8,12}/);\n        if (match) confirmation_code = match[0];\n      }\n      break;\n    }\n  }\n  // Fallback: regex en todo el body\n  if (!confirmation_code) {\n    const match = body.match(/[A-Z0-9]{8,12}/);\n    if (match) confirmation_code = match[0];\n  }\n\n  // Total price (Ganas / \"You earn\")\n  let total_price = \"\";\n  for (let i = 0; i < lines.length; i++) {\n    if (lines[i].toLowerCase().includes('ganas') || lines[i].toLowerCase().includes('you earn')) {\n      const match = lines[i].match(/\\$([0-9,\\.]+)/);\n      if (match) total_price = match[1].replace(',', '');\n      break;\n    }\n  }\n\n  // Parse dates\n  const check_in_date = parseSpanishDate(check_in_raw);\n  const check_out_date = parseSpanishDate(check_out_raw);\n\n  // Logging\n  console.log('📧 EMAIL CLASSIFIED:', emailType);\n  console.log('👤 Guest:', guest_name);\n  console.log('🏠 Property:', property_listing_name);\n  console.log('📅 Check-in:', check_in_raw, '->', check_in_date);\n  console.log('📅 Check-out:', check_out_raw, '->', check_out_date);\n  console.log('🔑 Confirmation:', confirmation_code);\n  console.log('💰 Total:', total_price);\n\n  result = {\n    ...result,\n    guest_name,\n    property_listing_name,\n    check_in_raw,\n    check_out_raw,\n    check_in_date,\n    check_out_date,\n    confirmation_code,\n    total_price\n  };\n}\n\nreturn result;"
+      },
+      "id": "aaf19c45-55e0-487b-aaad-c607d1ab5877",
+      "name": "Extract Reservation Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-912, 96]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/crm.contact.list",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"filter\": { \"UF_CRM_LISTING_FIELD\": $('Extract Reservation Data').item.json.property_listing_name }, \"select\": [\"ID\", \"NAME\"] } }}",
+        "options": {}
+      },
+      "id": "bf1c333d-2051-414d-9d38-360438a8cf7b",
+      "name": "Find Property Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [-240, 96]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 3 },
+          "conditions": [
+            {
+              "id": "id-1",
+              "leftValue": "={{ $json.candidates_found }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d82547ce-1db9-418d-a429-a681f03ce931",
+      "name": "Contact Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [208, 96]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/crm.deal.add",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"fields\": { \"TITLE\": \"Reservation: \" + $('Extract Reservation Data').item.json.guest_name + \" - \" + $('Extract Reservation Data').item.json.property_listing_name, \"CATEGORY_ID\": 1, \"STAGE_ID\": \"C1:NEW\", \"CONTACT_ID\": $('Search Log').item.json.contact_id, \"OPPORTUNITY\": $('Extract Reservation Data').item.json.total_price, \"CURRENCY_ID\": \"USD\", \"UF_CRM_CHECKIN_DATE\": $('Extract Reservation Data').item.json.check_in_date, \"UF_CRM_CHECKOUT_DATE\": $('Extract Reservation Data').item.json.check_out_date, \"UF_CRM_CONFIRMATION_CODE\": $('Extract Reservation Data').item.json.confirmation_code, \"SOURCE_ID\": \"AUTO_n8n\", \"UF_CRM_MATCH_RESULT\": $('Search Log').item.json.match_result, \"UF_CRM_RAW_PROPERTY\": $('Extract Reservation Data').item.json.property_listing_name, \"COMMENTS\": \"Auto-match successful\\nProperty: \" + $('Extract Reservation Data').item.json.property_listing_name + \"\\nCheck-in: \" + $('Extract Reservation Data').item.json.check_in_raw + \" | Check-out: \" + $('Extract Reservation Data').item.json.check_out_raw + \" | Confirmation: \" + $('Extract Reservation Data').item.json.confirmation_code } } }}",
+        "options": {}
+      },
+      "id": "80a25836-47f7-481d-938c-009653b6a31f",
+      "name": "Create Reservation Deal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [496, -176]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/crm.deal.add",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"fields\": { \"TITLE\": \"WARNING NO PROPERTY — \" + $('Extract Reservation Data').item.json.guest_name + \" | \" + $('Extract Reservation Data').item.json.property_listing_name, \"CATEGORY_ID\": 1, \"STAGE_ID\": \"C1:NEW\", \"OPPORTUNITY\": $('Extract Reservation Data').item.json.total_price, \"CURRENCY_ID\": \"USD\", \"UF_CRM_CHECKIN_DATE\": $('Extract Reservation Data').item.json.check_in_date, \"UF_CRM_CHECKOUT_DATE\": $('Extract Reservation Data').item.json.check_out_date, \"UF_CRM_CONFIRMATION_CODE\": $('Extract Reservation Data').item.json.confirmation_code, \"SOURCE_ID\": \"AUTO_n8n\", \"UF_CRM_MATCH_RESULT\": \"NONE\", \"UF_CRM_RAW_PROPERTY\": $('Extract Reservation Data').item.json.property_listing_name, \"COMMENTS\": \"Property NOT found automatically.\\nName in email: \" + $('Extract Reservation Data').item.json.property_listing_name + \"\\nCheck-in: \" + $('Extract Reservation Data').item.json.check_in_raw + \" | Check-out: \" + $('Extract Reservation Data').item.json.check_out_raw + \"\\nConfirmation: \" + $('Extract Reservation Data').item.json.confirmation_code } } }}",
+        "options": {}
+      },
+      "id": "896f5593-dfbe-4203-9be0-2e6b38b16849",
+      "name": "Create Deal Without Contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [432, 192]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/tasks.task.add",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"fields\": $json.fields } }}",
+        "options": {}
+      },
+      "id": "580ebf62-1dbc-4d8b-b82c-52573b01eb5f",
+      "name": "Create Manual Link Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [880, 192]
+    },
+    {
+      "parameters": {
+        "options": { "customEmailConfig": "imap" }
+      },
+      "id": "169ff8e6-edf2-4023-be03-5637e39b1d41",
+      "name": "Reservation Emails (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2.1,
+      "position": [-1136, 192]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "test-reservation",
+        "options": {}
+      },
+      "id": "fd59e274-1fb3-4780-a3cf-a2ca43783ff0",
+      "name": "Test Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1136, 0],
+      "webhookId": "[WEBHOOK_ID]"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "id-1",
+              "leftValue": "={{ $json.shouldProcess }}",
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4ee1ef7d-8015-4f4b-8989-de8646212712",
+      "name": "Filter Only New Reservations",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [-688, 96]
+    },
+    {
+      "parameters": {
+        "jsCode": "const dealId = $('Create Deal Without Contact').item.json.result;\nconst datos = $('Extract Reservation Data').item.json;\n\nreturn {\n  fields: {\n    TITLE: \"Link property manually - \" + datos.guest_name,\n    DESCRIPTION: \"Property not found automatically.\\nName in Airbnb: \" + datos.property_listing_name + \"\\nGuest: \" + datos.guest_name + \"\\nConfirmation: \" + datos.confirmation_code + \"\\n\\nSteps:\\n1. Open the deal with WARNING title\\n2. Find correct property in Contacts\\n3. Link it to the deal\",\n    RESPONSIBLE_ID: \"[USER_ID]\",\n    UF_CRM_TASK: [\"D_\" + dealId],\n    DEADLINE: datos.check_in_date + \"T12:00:00+00:00\",\n    PRIORITY: \"1\"\n  }\n};"
+      },
+      "id": "24918845-39c7-43fc-b824-9d233a046401",
+      "name": "Prepare Task Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [656, 192]
+    },
+    {
+      "parameters": {
+        "jsCode": "const searchResult = $json.result || [];\nconst searchTotal = $json.total || 0;\nconst propertyName = $('Extract Reservation Data').item.json.property_listing_name;\nconst confirmationCode = $('Extract Reservation Data').item.json.confirmation_code;\n\nlet matchResult = 'NONE';\nif (searchTotal > 0) {\n  matchResult = 'AUTO';\n}\n\nconst logEntry = {\n  timestamp: new Date().toISOString(),\n  confirmation_code: confirmationCode,\n  property_searched: propertyName,\n  match_result: matchResult,\n  candidates_found: searchTotal,\n  contact_id: searchTotal > 0 ? searchResult[0].ID : null\n};\n\nconsole.log('SEARCH LOG:', JSON.stringify(logEntry, null, 2));\n\nreturn {\n  ...logEntry,\n  searchResult: searchResult,\n  extractedData: $('Extract Reservation Data').item.json\n};"
+      },
+      "id": "c5168df0-0a28-47d7-bcfa-75f513656c25",
+      "name": "Search Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-16, 96]
+    },
+    {
+      "parameters": {
+        "jsCode": "const errorData = $input.item.json;\nconst now = new Date().toISOString();\n\nconst errorLog = {\n  timestamp: now,\n  workflow: \"reservation_automation_system\",\n  error_type: errorData.error?.name || \"UnknownError\",\n  error_message: errorData.error?.message || \"No error message\",\n  error_node: errorData.execution?.last_node_executed || \"Unknown\",\n  confirmation_code: errorData.confirmation_code || \"N/A\",\n  property: errorData.property_listing_name || \"N/A\",\n  guest: errorData.guest_name || \"N/A\",\n  execution_id: $workflow.id || \"N/A\",\n  severity: \"HIGH\"\n};\n\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.errorLog) staticData.errorLog = [];\nstaticData.errorLog.push(errorLog);\nif (staticData.errorLog.length > 100) {\n  staticData.errorLog = staticData.errorLog.slice(-100);\n}\n\nconsole.log('ERROR CAPTURED:', JSON.stringify(errorLog, null, 2));\n\nreturn errorLog;"
+      },
+      "id": "err001-0000-0000-0000-000000000001",
+      "name": "Capture Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 480]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/im.notify.system.add",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"USER_ID\": \"[USER_ID]\",\n  \"MESSAGE\": \"ERROR in reservation workflow\\n\\nNode: \" + $json.error_node + \"\\nError: \" + $json.error_message + \"\\nConfirmation: \" + $json.confirmation_code + \"\\nProperty: \" + $json.property + \"\\nGuest: \" + $json.guest + \"\\nTime: \" + $json.timestamp + \"\\n\\nRequires immediate manual review.\"\n} }}",
+        "options": {}
+      },
+      "id": "err002-0000-0000-0000-000000000002",
+      "name": "Send Error Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [80, 480]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/tasks.task.add",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"fields\": {\n    \"TITLE\": \"ERROR WORKFLOW — \" + $json.error_node + \" | \" + $json.confirmation_code,\n    \"DESCRIPTION\": \"Auto-detected error in reservation workflow.\\n\\nType: \" + $json.error_type + \"\\nMessage: \" + $json.error_message + \"\\nFailed node: \" + $json.error_node + \"\\nReservation code: \" + $json.confirmation_code + \"\\nProperty: \" + $json.property + \"\\nGuest: \" + $json.guest + \"\\nTime: \" + $json.timestamp + \"\\n\\nRequired action:\\n1. Review n8n workflow logs\\n2. Process reservation manually if needed\\n3. Check Bitrix24 connectivity\",\n    \"RESPONSIBLE_ID\": \"[USER_ID]\",\n    \"PRIORITY\": \"2\",\n    \"DEADLINE\": \"={{ new Date(Date.now() + 3600000).toISOString() }}\"\n  }\n} }}",
+        "options": {}
+      },
+      "id": "err003-0000-0000-0000-000000000003",
+      "name": "Create Error Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [400, 480]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO reservations_index (\n  confirmation_code, \n  guest_name, \n  property_name, \n  check_in_date,\n  check_out_date,\n  processed_at,\n  workflow_execution_id\n)\nVALUES (\n  '{{ $json.confirmation_code }}',\n  '{{ $json.guest_name }}',\n  '{{ $json.property_listing_name }}',\n  '{{ $json.check_in_date }}',\n  '{{ $json.check_out_date }}',\n  NOW(),\n  '{{ $workflow.id }}'\n)\nON CONFLICT (confirmation_code) \nDO UPDATE SET \n  last_seen_at = NOW(),\n  duplicate_count = reservations_index.duplicate_count + 1\nRETURNING \n  confirmation_code,\n  (xmax = 0) as is_new,\n  duplicate_count;"
+      },
+      "id": "pg001-0000-0000-0000-000000000001",
+      "name": "DB Anti-Duplicate Check",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-464, 96],
+      "credentials": {
+        "postgres": {
+          "id": "supabase-[COMPANY]",
+          "name": "Supabase [Company]"
+        }
+      },
+      "notes": "Host: [DB_HOST].supabase.co | Port: 5432 | DB: postgres | SSL: ON"
+    },
+    {
+      "parameters": {
+        "jsCode": "const dbResult = $json;\nconst isNew = dbResult.is_new === true || dbResult.is_new === 't';\nconst dupCount = dbResult.duplicate_count || 0;\nconst confirmationCode = dbResult.confirmation_code;\n\nconst extractedData = $('Extract Reservation Data').item.json;\n\nif (!isNew) {\n  console.log(`DUPLICATE in DB: ${confirmationCode} (seen ${dupCount} times)`);\n  return {\n    ...extractedData,\n    shouldProcess: false,\n    skip_reason: `Duplicate in DB: seen ${dupCount} times`,\n    is_duplicate: true,\n    duplicate_count: dupCount\n  };\n}\n\nconsole.log(`NEW in DB: ${confirmationCode}`);\nreturn {\n  ...extractedData,\n  shouldProcess: true,\n  is_duplicate: false,\n  duplicate_count: 0\n};"
+      },
+      "id": "pg002-0000-0000-0000-000000000002",
+      "name": "Is New in DB?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 96]
+    },
+    {
+      "parameters": {
+        "jsCode": "const datos = $('Extract Reservation Data').item.json;\nconst confirmationCode = datos.confirmation_code;\n\nreturn {\n  ...datos,\n  lookup_confirmation_code: confirmationCode,\n  idempotency_check: true\n};"
+      },
+      "id": "idem001-0000-0000-0000-000000000001",
+      "name": "Idempotency: Check Existing Deal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-464, -176]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/crm.deal.list",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \n  \"filter\": { \n    \"UF_CRM_CONFIRMATION_CODE\": $json.confirmation_code \n  }, \n  \"select\": [\"ID\", \"TITLE\", \"STAGE_ID\", \"UF_CRM_CONFIRMATION_CODE\"] \n} }}",
+        "options": {}
+      },
+      "id": "idem002-0000-0000-0000-000000000002",
+      "name": "Find Deal by Code",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [-240, -176]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 3 },
+          "conditions": [
+            {
+              "id": "idem-id-1",
+              "leftValue": "={{ $json.total }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "idem003-0000-0000-0000-000000000003",
+      "name": "Deal Already Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [0, -176]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/crm.deal.update",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \n  \"id\": $json.result[0].ID,\n  \"fields\": { \n    \"OPPORTUNITY\": $('Extract Reservation Data').item.json.total_price,\n    \"UF_CRM_CHECKIN_DATE\": $('Extract Reservation Data').item.json.check_in_date,\n    \"UF_CRM_CHECKOUT_DATE\": $('Extract Reservation Data').item.json.check_out_date,\n    \"COMMENTS\": \"Auto-updated by n8n\\nCheck-in: \" + $('Extract Reservation Data').item.json.check_in_raw + \" | Check-out: \" + $('Extract Reservation Data').item.json.check_out_raw\n  } \n} }}",
+        "options": {}
+      },
+      "id": "idem004-0000-0000-0000-000000000004",
+      "name": "Update Existing Deal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [240, -176]
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst datos = $('Extract Reservation Data').item.json;\nconst logBusqueda = $('Search Log').item.json;\n\nconst staticData = $getWorkflowStaticData('global');\n\nif (!staticData.processing_log) staticData.processing_log = [];\nconst processingEntry = {\n  log_type: \"processing_log\",\n  timestamp: now,\n  confirmation_code: datos.confirmation_code,\n  guest: datos.guest_name,\n  property: datos.property_listing_name,\n  check_in: datos.check_in_date,\n  check_out: datos.check_out_date,\n  amount: datos.total_price,\n  match_result: logBusqueda.match_result,\n  contact_id: logBusqueda.contact_id,\n  status: \"PROCESSED\"\n};\nstaticData.processing_log.push(processingEntry);\nif (staticData.processing_log.length > 200) {\n  staticData.processing_log = staticData.processing_log.slice(-200);\n}\n\nif (!staticData.audit_log) staticData.audit_log = [];\nconst auditEntry = {\n  log_type: \"audit_log\",\n  timestamp: now,\n  action: logBusqueda.match_result === 'AUTO' ? \"DEAL_CREATED_WITH_CONTACT\" : \"DEAL_CREATED_WITHOUT_CONTACT\",\n  confirmation_code: datos.confirmation_code,\n  actor: \"n8n_workflow_auto\",\n  crm_entity: \"deal\",\n  details: `Match: ${logBusqueda.match_result} | Property: ${datos.property_listing_name}`\n};\nstaticData.audit_log.push(auditEntry);\nif (staticData.audit_log.length > 500) {\n  staticData.audit_log = staticData.audit_log.slice(-500);\n}\n\nstaticData.last_successful_execution = now;\nstaticData.total_processed = (staticData.total_processed || 0) + 1;\n\nconsole.log('AUDIT LOG:', JSON.stringify(processingEntry));\n\nreturn processingEntry;"
+      },
+      "id": "audit001-0000-0000-0000-000000000001",
+      "name": "Structured Audit Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, -176]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "minutes", "minutesInterval": 60 }
+          ]
+        }
+      },
+      "id": "hb001-0000-0000-0000-000000000001",
+      "name": "Heartbeat Trigger (60min)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-1136, -300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst nowISO = now.toISOString();\nconst staticData = $getWorkflowStaticData('global');\n\nconst lastExecution = staticData.last_successful_execution \n  ? new Date(staticData.last_successful_execution) \n  : null;\n\nstaticData.last_heartbeat = nowISO;\nstaticData.heartbeat_count = (staticData.heartbeat_count || 0) + 1;\n\nlet minutesSinceLastSuccess = null;\nlet systemStatus = \"IDLE\";\n\nif (lastExecution) {\n  minutesSinceLastSuccess = Math.round((now - lastExecution) / 60000);\n  const hour = now.getUTCHours();\n  const isBusinessHours = hour >= 8 && hour <= 22;\n  if (isBusinessHours && minutesSinceLastSuccess > 240) {\n    systemStatus = \"WARNING\";\n  } else {\n    systemStatus = \"OK\";\n  }\n}\n\nconst heartbeat = {\n  timestamp: nowISO,\n  system_status: systemStatus,\n  last_successful_execution: staticData.last_successful_execution || \"Never\",\n  minutes_since_last_success: minutesSinceLastSuccess,\n  total_processed: staticData.total_processed || 0,\n  heartbeat_count: staticData.heartbeat_count,\n  error_log_count: (staticData.errorLog || []).length,\n  pending_alert: systemStatus === \"WARNING\"\n};\n\nconsole.log('HEARTBEAT:', JSON.stringify(heartbeat));\nreturn heartbeat;"
+      },
+      "id": "hb002-0000-0000-0000-000000000002",
+      "name": "System Health Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-912, -300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 3 },
+          "conditions": [
+            {
+              "id": "hb-cond-1",
+              "leftValue": "={{ $json.pending_alert }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "hb003-0000-0000-0000-000000000003",
+      "name": "System in Warning?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [-688, -300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://[COMPANY].bitrix24.[TLD]/rest/1/[WEBHOOK_TOKEN]/im.notify.system.add",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"USER_ID\": \"[USER_ID]\",\n  \"MESSAGE\": \"SYSTEM ALERT\\n\\nWorkflow hasn't processed reservations in \" + $json.minutes_since_last_success + \" minutes.\\nLast successful execution: \" + $json.last_successful_execution + \"\\nTotal processed: \" + $json.total_processed + \"\\nErrors registered: \" + $json.error_log_count + \"\\n\\nVerify:\\nIMAP email connection\\nBitrix24 connectivity\\nn8n logs\"\n} }}",
+        "options": {}
+      },
+      "id": "hb004-0000-0000-0000-000000000004",
+      "name": "Heartbeat Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [-464, -380]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Extract Reservation Data": {
+      "main": [[{"node": "Filter Only New Reservations", "type": "main", "index": 0}]]
+    },
+    "Find Property Contact": {
+      "main": [[{"node": "Search Log", "type": "main", "index": 0}]]
+    },
+    "Contact Found?": {
+      "main": [
+        [{"node": "Idempotency: Check Existing Deal", "type": "main", "index": 0}],
+        [{"node": "Create Deal Without Contact", "type": "main", "index": 0}]
+      ]
+    },
+    "Create Deal Without Contact": {
+      "main": [[{"node": "Prepare Task Payload", "type": "main", "index": 0}]]
+    },
+    "Reservation Emails (IMAP)": {
+      "main": [[{"node": "Extract Reservation Data", "type": "main", "index": 0}]]
+    },
+    "Test Webhook": {
+      "main": [[{"node": "Extract Reservation Data", "type": "main", "index": 0}]]
+    },
+    "Filter Only New Reservations": {
+      "main": [[{"node": "DB Anti-Duplicate Check", "type": "main", "index": 0}]]
+    },
+    "Prepare Task Payload": {
+      "main": [[{"node": "Create Manual Link Task", "type": "main", "index": 0}]]
+    },
+    "Search Log": {
+      "main": [[{"node": "Contact Found?", "type": "main", "index": 0}]]
+    },
+    "DB Anti-Duplicate Check": {
+      "main": [[{"node": "Is New in DB?", "type": "main", "index": 0}]]
+    },
+    "Is New in DB?": {
+      "main": [[{"node": "Find Property Contact", "type": "main", "index": 0}], []]
+    },
+    "Idempotency: Check Existing Deal": {
+      "main": [[{"node": "Find Deal by Code", "type": "main", "index": 0}]]
+    },
+    "Find Deal by Code": {
+      "main": [[{"node": "Deal Already Exists?", "type": "main", "index": 0}]]
+    },
+    "Deal Already Exists?": {
+      "main": [
+        [{"node": "Update Existing Deal", "type": "main", "index": 0}],
+        [{"node": "Create Reservation Deal", "type": "main", "index": 0}]
+      ]
+    },
+    "Create Reservation Deal": {
+      "main": [[{"node": "Structured Audit Log", "type": "main", "index": 0}]]
+    },
+    "Capture Error": {
+      "main": [[{"node": "Send Error Alert", "type": "main", "index": 0}]]
+    },
+    "Send Error Alert": {
+      "main": [[{"node": "Create Error Task", "type": "main", "index": 0}]]
+    },
+    "Heartbeat Trigger (60min)": {
+      "main": [[{"node": "System Health Check", "type": "main", "index": 0}]]
+    },
+    "System Health Check": {
+      "main": [[{"node": "System in Warning?", "type": "main", "index": 0}]]
+    },
+    "System in Warning?": {
+      "main": [[{"node": "Heartbeat Alert", "type": "main", "index": 0}], []]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "errorWorkflow": "",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "last",
+    "executionTimeout": 300
+  },
+  "versionId": "[VERSION_ID]",
+  "meta": {
+    "instanceId": "[INSTANCE_ID]"
+  },
+  "id": "[WORKFLOW_ID]",
+  "tags": []
+}

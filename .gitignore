@@ -1,0 +1,39 @@
+# Node dependencies
+node_modules/
+
+# Environment files
+.env
+.env.local
+.env.production
+*.env.local
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# n8n
+.n8n.json
+
+# Private notes
+private/
+# (keep the folder, ignore contents — the README links to it)
+
+# Logs
+*.log
+npm-debug.log*
+
+# Secrets
+**/credentials/**
+**/tokens/**
+**/secrets.json
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Workflow backups containing raw tokens/endpoints
+workflows/*_raw.json
+workflows/*_original.json
